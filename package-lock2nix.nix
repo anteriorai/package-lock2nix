@@ -246,15 +246,21 @@ let
           # https://discourse.nixos.org/t/unpack-phase-permission-denied/13382/4
           plan9UnpackPhase = ''
             unpackFile() {
-              # Decompress to an archive first instead of letting plan9 tar do it.
-              # plan9 tar has a bug where it closes the gunzip pipe prematurely,
-              # resulting in EPIPE. Awkward two step because piping into tar has
-              # the same problem.
-              tarball=$(mktemp)
-              ${plan9port}/plan9/bin/gzip -dc "$1" >"$tarball"
-              ${plan9port}/plan9/bin/tar xf "$tarball"
-              rm -f "$tarball"
-              rm -rf PaxHeader
+              # Directory sources (e.g. git-pinned deps) are already unpacked.
+              # Let the default unpacker do its thing.
+              if [[ -d "$1" ]]; then
+                _defaultUnpack "$1"
+              else
+                # Decompress to an archive first instead of letting plan9 tar do it.
+                # plan9 tar has a bug where it closes the gunzip pipe prematurely,
+                # resulting in EPIPE. Awkward two step because piping into tar has
+                # the same problem.
+                tarball=$(mktemp)
+                ${plan9port}/plan9/bin/gzip -dc "$1" >"$tarball"
+                ${plan9port}/plan9/bin/tar xf "$tarball"
+                rm -f "$tarball"
+                rm -rf PaxHeader
+              fi
             }
           '';
           prePhases = [ "plan9UnpackPhase" ];
@@ -299,7 +305,8 @@ let
       #
       # LinkSpec = { link : Boolean; resolved : String; }
       # FetchSpec = { resolved: String; integrity : String; hierarchy: [ String ] }
-      # packages :: { String : LinkSpec | FetchSpec }
+      # GitSpec = { resolved: String; version: String; hierarchy: [ String ] }
+      # packages :: { String : LinkSpec | FetchSpec | GitSpec }
       mkNodeModules'' =
         {
           # Used only for linked (local) dependencies
@@ -316,6 +323,24 @@ let
           # to save it between the upstack definition and this layer,
           # but.. performance?  Does it matter?
           getHierarchy = p: d: d.hierarchy or (lib.splitString "/" p);
+          # Parse a git-pin url. They look like:
+          #
+          #   "resolved": "git+ssh://git@github.com/owner/repo.git#<sha>"
+          #   "resolved": "git+https://github.com/owner/repo.git#<sha>"
+          #
+          # Note that they carry no `integrity`.
+          parseGitResolved =
+            name: resolved:
+            let
+              parts = lib.splitString "#" resolved;
+            in
+            assert lib.assertMsg (
+              lib.length parts > 1
+            ) "Required `#rev` missing in package-lock.json for ${name}";
+            {
+              url = lib.removePrefix "git+" (builtins.head parts);
+              rev = lib.last parts;
+            };
           sourcesFlatRaw = builtins.mapAttrs (
             name: p:
             let
@@ -341,11 +366,19 @@ let
                 passthru.hierarchy = hierarchy;
               }
             else
+              let
+                proto = builtins.head (builtins.match "^([a-zA-Z0-9+_-]+):.*" p.resolved);
+                src =
+                  if (proto == "git" || lib.hasPrefix "git+" proto) then
+                    fetchGit (parseGitResolved name p.resolved // { shallow = true; })
+                  else
+                    fetchurl {
+                      url = p.resolved;
+                      hash = p.integrity or (throw "Required `integrity` missing in package-lock.json for ${name}");
+                    };
+              in
               mkNodeSingleDep {
-                src = fetchurl {
-                  url = p.resolved;
-                  hash = p.integrity or (throw "Required `integrity` missing in package-lock.json for ${name}");
-                };
+                inherit src;
                 name = lib.last hierarchy;
                 inherit (p) version;
                 passthru.hierarchy = hierarchy;
