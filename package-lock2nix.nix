@@ -246,7 +246,14 @@ let
           # https://discourse.nixos.org/t/unpack-phase-permission-denied/13382/4
           plan9UnpackPhase = ''
             unpackFile() {
-              ${plan9port}/plan9/bin/tar xf "$1"
+              # Decompress to an archive first instead of letting plan9 tar do it.
+              # plan9 tar has a bug where it closes the gunzip pipe prematurely,
+              # resulting in EPIPE. Awkward two step because piping into tar has
+              # the same problem.
+              tarball=$(mktemp)
+              ${plan9port}/plan9/bin/gzip -dc "$1" >"$tarball"
+              ${plan9port}/plan9/bin/tar xf "$tarball"
+              rm -f "$tarball"
               rm -rf PaxHeader
             }
           '';
