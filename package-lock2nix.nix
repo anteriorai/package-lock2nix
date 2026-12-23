@@ -323,6 +323,24 @@ let
           # to save it between the upstack definition and this layer,
           # but.. performance?  Does it matter?
           getHierarchy = p: d: d.hierarchy or (lib.splitString "/" p);
+          # Parse a git-pin url. They look like:
+          #
+          #   "resolved": "git+ssh://git@github.com/owner/repo.git#<sha>"
+          #   "resolved": "git+https://github.com/owner/repo.git#<sha>"
+          #
+          # Note that they carry no `integrity`.
+          parseGitResolved =
+            name: resolved:
+            let
+              parts = lib.splitString "#" resolved;
+            in
+            assert lib.assertMsg (
+              lib.length parts > 1
+            ) "Required `#rev` missing in package-lock.json for ${name}";
+            {
+              url = lib.removePrefix "git+" (builtins.head parts);
+              rev = lib.last parts;
+            };
           sourcesFlatRaw = builtins.mapAttrs (
             name: p:
             let
@@ -352,24 +370,7 @@ let
                 proto = builtins.head (builtins.match "^([a-zA-Z0-9+_-]+):.*" p.resolved);
                 src =
                   if (proto == "git" || lib.hasPrefix "git+" proto) then
-                    # git-pinned dependencies look like:
-                    #
-                    #   "resolved": "git+ssh://git@github.com/owner/repo.git#<sha>"
-                    #   "resolved": "git+https://github.com/owner/repo.git#<sha>"
-                    #
-                    # Note that they carry no `integrity`.
-                    let
-                      parts = lib.splitString "#" p.resolved;
-                      url = lib.removePrefix "git+" (builtins.head parts);
-                      rev = lib.last parts;
-                    in
-                    assert lib.assertMsg (
-                      lib.length parts > 1
-                    ) "Required `#rev` missing in package-lock.json for ${name}";
-                    fetchGit {
-                      inherit url rev;
-                      shallow = true;
-                    }
+                    fetchGit (parseGitResolved name p.resolved // { shallow = true; })
                   else
                     fetchurl {
                       url = p.resolved;
